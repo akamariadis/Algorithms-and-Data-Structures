@@ -1,92 +1,121 @@
-#include <iostream>
-#include <vector>
-#include <queue>
-#include <algorithm>
-#include <limits>
+// optimized code
 
-using namespace std;
+#include <algorithm>
+#include <cstddef>
+#include <cstdlib>
+#include <functional>
+#include <iostream>
+#include <limits>
+#include <queue>
+#include <stdexcept>
+#include <vector>
 
 struct Node {
     int id;
-    float fCost;
+    int fCost;
+    int gCost;
     bool operator>(const Node& other) const {
-        return fCost > other.fCost;
+        if (fCost != other.fCost) return fCost > other.fCost;
+        return gCost < other.gCost;
     }
 };
 
-float heuristic(int current, int goal, int cols) {
-    return abs(current / cols - goal / cols) + abs(current % cols - goal % cols);
-}
+std::vector<int> aStar(const std::vector<std::vector<int>>& graph,
+                       int start, int goal, int rows, int cols) {
+    if (rows <= 0 || cols <= 0) {
+        throw std::invalid_argument("Grid dimensions must be positive.");
+    }
+    if (rows > std::numeric_limits<int>::max() / cols) {
+        throw std::overflow_error("Grid dimensions overflow int.");
+    }
 
-void aStar(const vector<vector<int>>& graph, int start, int goal, int rows, int cols) {
-    int totalNodes = rows * cols;
+    const int totalNodes = rows * cols;
+    if (graph.size() < static_cast<std::size_t>(totalNodes)) {
+        throw std::invalid_argument("Graph size is smaller than rows * cols.");
+    }
+    if (start < 0 || start >= totalNodes || goal < 0 || goal >= totalNodes) {
+        throw std::out_of_range("Start or goal node is out of bounds.");
+    }
+    if (start == goal) {
+        return {start};
+    }
 
-    vector<float> gCosts(totalNodes, numeric_limits<float>::infinity());
-    vector<int> parents(totalNodes, -1);
-    vector<bool> closedList(totalNodes, false);
+    const int goalRow = goal / cols;
+    const int goalCol = goal % cols;
+    auto heuristic = [cols, goalRow, goalCol](int node) noexcept -> int {
+        return std::abs(node / cols - goalRow) + std::abs(node % cols - goalCol);
+    };
 
-    priority_queue<Node, vector<Node>, greater<Node>> pq;
+    constexpr int kInf = std::numeric_limits<int>::max();
+    std::vector<int> gCosts(totalNodes, kInf);
+    std::vector<int> parents(totalNodes, -1);
 
-    gCosts[start] = 0.0f;
-    pq.push({start, heuristic(start, goal, cols)});
+    std::vector<Node> heapStorage;
+    heapStorage.reserve(static_cast<std::size_t>(rows + cols) * 2);
+    std::priority_queue<Node, std::vector<Node>, std::greater<Node>> pq(
+        std::greater<Node>{}, std::move(heapStorage));
+
+    gCosts[start] = 0;
+    pq.push({start, heuristic(start), 0});
 
     while (!pq.empty()) {
-        Node current = pq.top();
+        const Node current = pq.top();
         pq.pop();
-
+        if (current.gCost > gCosts[current.id]) continue;
         if (current.id == goal) {
-            cout << "Path: ";
-            vector<int> path;
-            int node = current.id;
-
-            while (node != -1) {
+            std::vector<int> path;
+            path.reserve(static_cast<std::size_t>(current.gCost) + 1);
+            for (int node = goal; node != -1; node = parents[node]) {
                 path.push_back(node);
-                node = parents[node];
             }
-
-            reverse(path.begin(), path.end());
-
-            for (int n : path) cout << n << " ";
-            cout << endl;
-            return;
+            std::reverse(path.begin(), path.end());
+            return path;
         }
 
-        if (closedList[current.id]) continue;
-        closedList[current.id] = true;
-
-        vector<int> neighbors = graph[current.id];
-        for (int neighbor : neighbors) {
-            if (closedList[neighbor]) continue;
-
-            float tentativeG = gCosts[current.id] + 1.0f;
-
+        const int tentativeG = current.gCost + 1;
+        for (int neighbor : graph[current.id]) {
+            if (neighbor < 0 || neighbor >= totalNodes) {
+                throw std::out_of_range("Neighbor node ID is out of bounds.");
+            }
             if (tentativeG < gCosts[neighbor]) {
                 parents[neighbor] = current.id;
                 gCosts[neighbor] = tentativeG;
-
-                float fCost = tentativeG + heuristic(neighbor, goal, cols);
-                pq.push({neighbor, fCost});
+                pq.push({neighbor, tentativeG + heuristic(neighbor), tentativeG});
             }
         }
     }
-    cout << "No path found!" << endl;
+
+    return {};
 }
 
 int main() {
-    int rows = 5, cols = 5;
-    int start = 0, goal = 24;
-    vector<vector<int>> graph(rows * cols);
-
+    constexpr int rows = 5;
+    constexpr int cols = 5;
+    constexpr int start = 0;
+    constexpr int goal = 24;
+    std::vector<std::vector<int>> graph(rows * cols);
     for (int i = 0; i < rows; ++i) {
         for (int j = 0; j < cols; ++j) {
-            int currentNode = i * cols + j;
-            if (i > 0) graph[currentNode].push_back((i - 1) * cols + j);        // Up
-            if (i < rows - 1) graph[currentNode].push_back((i + 1) * cols + j); // Down
-            if (j > 0) graph[currentNode].push_back(i * cols + j - 1);          // Left
-            if (j < cols - 1) graph[currentNode].push_back(i * cols + j + 1);   // Right
+            const int currentNode = i * cols + j;
+            auto& adj = graph[currentNode];
+            adj.reserve(4);
+            if (i > 0)        adj.push_back((i - 1) * cols + j);
+            if (i < rows - 1) adj.push_back((i + 1) * cols + j);
+            if (j > 0)        adj.push_back(i * cols + j - 1);
+            if (j < cols - 1) adj.push_back(i * cols + j + 1);
         }
     }
+    const std::vector<int> path = aStar(graph, start, goal, rows, cols);
+    if (!path.empty()) {
+        std::cout << "Path: ";
+        for (std::size_t i = 0; i < path.size(); ++i) {
+            if (i > 0) std::cout << ' ';
+            std::cout << path[i];
+        }
+        std::cout << '\n';
+    } else {
+        std::cout << "No path found!\n";
+    }
 
-    aStar(graph, start, goal, rows, cols);
     return 0;
 }

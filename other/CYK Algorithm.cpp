@@ -1,61 +1,148 @@
+// Optimized code
+
+#include <array>
+#include <cstdint>
 #include <iostream>
-#include <vector>
-#include <unordered_map>
-#include <set>
 #include <string>
-using namespace std;
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
-typedef set<string> productionset;
-typedef unordered_map<string, productionset> Grammar;
+using Production = std::vector<std::string>;
+using Grammar = std::unordered_map<std::string, std::vector<Production>>;
 
-bool cykAlgorithm(const Grammar& grammar, const string& startSymbol, const string& input) {
-    int n = input.size();
-    if (n == 0) return false;
-    vector<vector<set<string>>> dp(n, vector<set<string>>(n));
-    for (int i = 0; i < n; i++) {
-        string symbol(1, input[i]);
-        for (const auto& rule : grammar) {
-            if (rule.second.count(symbol)) {
-                dp[i][i].insert(rule.first);
-            }
+struct BitMask {
+    std::vector<uint64_t> words;
+
+    explicit BitMask(size_t bits = 0) : words((bits + 63) / 64, 0) {}
+
+    void set(size_t idx) { words[idx >> 6] |= (uint64_t{1} << (idx & 63)); }
+
+    bool test(size_t idx) const {
+        return (words[idx >> 6] & (uint64_t{1} << (idx & 63))) != 0;
+    }
+
+    bool any() const {
+        for (uint64_t w : words) {
+            if (w != 0) return true;
+        }
+        return false;
+    }
+
+    void orWith(const BitMask& other) {
+        for (size_t i = 0; i < words.size(); ++i) {
+            words[i] |= other.words[i];
         }
     }
-    for (int length = 2; length <= n; length++) {
-        for (int i = 0; i <= n - length; i++) {
-            int j = i + length - 1;
-            for (int k = i; k < j; k++) {
-                for (const auto& rule : grammar) {
-                    for (const string& production : rule.second) {
-                        if (production.size() == 2) {
-                            string B(1, production[0]);
-                            string C(1, production[1]);
-                            if (dp[i][k].count(B) && dp[k + 1][j].count(C)) {
-                                dp[i][j].insert(rule.first);
-                            }
-                        }
-                    }
+};
+
+bool cykAlgorithm(const Grammar& grammar, const std::string& startSymbol,
+                  const std::string& input) {
+    std::unordered_map<std::string, size_t> symToId;
+    symToId.reserve(grammar.size());
+    for (const auto& [lhs, _] : grammar) {
+        symToId.emplace(lhs, symToId.size());
+    }
+    auto startIt = symToId.find(startSymbol);
+    if (startIt == symToId.end()) return false;
+    const size_t startId = startIt->second;
+    const size_t numNonTerminals = symToId.size();
+    if (input.empty()) {
+        for (const auto& prod : grammar.at(startSymbol)) {
+            if (prod.empty() || (prod.size() == 1 && prod[0].empty())) {
+                return true;
+            }
+        }
+        return false;
+    }
+    std::array<BitMask, 256> terminalMasks;
+    terminalMasks.fill(BitMask(numNonTerminals));
+    std::vector<std::unordered_map<size_t, BitMask>> groupedRules(numNonTerminals);
+    for (const auto& [lhs, prods] : grammar) {
+        const size_t lhsId = symToId.at(lhs);
+        for (const auto& prod : prods) {
+            if (prod.size() == 1 && prod[0].size() == 1) {
+                const auto ch = static_cast<unsigned char>(prod[0][0]);
+                terminalMasks[ch].set(lhsId);
+            } else if (prod.size() == 2) {
+                auto itB = symToId.find(prod[0]);
+                auto itC = symToId.find(prod[1]);
+                if (itB != symToId.end() && itC != symToId.end()) {
+                    auto& mask = groupedRules[itB->second]
+                                     .try_emplace(itC->second, numNonTerminals)
+                                     .first->second;
+                    mask.set(lhsId);
                 }
             }
         }
     }
-    return dp[0][n - 1].count(startSymbol) > 0;
+    std::vector<std::vector<std::pair<size_t, BitMask>>> rulesByLeft(numNonTerminals);
+    for (size_t b = 0; b < numNonTerminals; ++b) {
+        rulesByLeft[b].reserve(groupedRules[b].size());
+        for (auto& [c, mask] : groupedRules[b]) {
+            rulesByLeft[b].emplace_back(c, std::move(mask));
+        }
+    }
+    const size_t n = input.size();
+    std::vector<BitMask> dp(n * n, BitMask(numNonTerminals));
+    std::vector<std::vector<size_t>> active(n * n);
+    for (size_t i = 0; i < n; ++i) {
+        const auto ch = static_cast<unsigned char>(input[i]);
+        const BitMask& mask = terminalMasks[ch];
+        if (!mask.any()) return false;
+        dp[i * n + i] = mask;
+        auto& activeCell = active[i * n + i];
+        for (size_t id = 0; id < numNonTerminals; ++id) {
+            if (mask.test(id)) activeCell.push_back(id);
+        }
+    }
+    for (size_t length = 2; length <= n; ++length) {
+        for (size_t i = 0; i <= n - length; ++i) {
+            const size_t j = i + length - 1;
+            BitMask& cell = dp[i * n + j];
+            for (size_t k = i; k < j; ++k) {
+                const auto& leftActive = active[i * n + k];
+                if (leftActive.empty() || active[(k + 1) * n + j].empty()) continue;
+                const BitMask& rightMask = dp[(k + 1) * n + j];
+                for (size_t b : leftActive) {
+                    for (const auto& [c, lhsMask] : rulesByLeft[b]) {
+                        if (rightMask.test(c)) {
+                            cell.orWith(lhsMask);
+                        }
+                    }
+                }
+            }
+
+            if (cell.any()) {
+                auto& activeCell = active[i * n + j];
+                for (size_t id = 0; id < numNonTerminals; ++id) {
+                    if (cell.test(id)) activeCell.push_back(id);
+                }
+            }
+        }
+    }
+
+    return dp[n - 1].test(startId);
 }
 
 int main() {
+    
     Grammar grammar = {
-            {"S", {"AB", "BC"}},
-            {"A", {"BA", "a"}},
-            {"B", {"CC", "b"}},
-            {"C", {"AB", "a"}}
+        {"S", {{"A", "B"}, {"B", "C"}}},
+        {"A", {{"B", "A"}, {"a"}}},
+        {"B", {{"C", "C"}, {"b"}}},
+        {"C", {{"A", "B"}, {"a"}}}
     };
-    string startSymbol = "S";
-    string input;
-    cout << "Enter input string: ";
-    cin >> input;
-    if (cykAlgorithm(grammar, startSymbol, input)) {
-        cout << "The string \"" << input << "\" can be generated by the grammar." << endl;
-    } else {
-        cout << "The string \"" << input << "\" cannot be generated by the grammar." << endl;
-    }
+
+    const std::string startSymbol = "S";
+    std::string input;
+    std::cout << "Enter input string: ";
+    
+    if (!std::getline(std::cin, input)) return 1;
+    
+    if (cykAlgorithm(grammar, startSymbol, input)) std::cout << "The string \"" << input << "\" can be generated by the grammar.\n";
+    
+    else std::cout << "The string \"" << input << "\" cannot be generated by the grammar.\n";
+    
     return 0;
 }
